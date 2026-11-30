@@ -164,6 +164,21 @@ const windowInitialRepositoryStates = new Map();
 // reload can restore the window title of the repository the window now shows.
 /** @type {Map<number, Promise<RepositoryState>>} */
 const windowTitleRepositoryStates = new Map();
+// Windows reloaded to show a new launch (another repository, or a review of the same one), until
+// their new page starts. The old page must not take the new launch's initial state, and the new
+// page must not restore the source the old one saved for a plain reload.
+/** @type {Set<number>} */
+const reloadingWindows = new Set();
+
+/**
+ * Reload `window` to show the launch just set up for it.
+ *
+ * @param {import('electron').BrowserWindow} window
+ */
+const reloadForNewLaunch = (window) => {
+  reloadingWindows.add(window.webContents.id);
+  window.reload();
+};
 /** @type {Map<number, number>} */
 const walkthroughProgressGenerations = new Map();
 /** @type {Map<number, string>} */
@@ -289,6 +304,13 @@ const startAssistedReview = async (launchOptions, launchPath) => {
       }
     }
   });
+  console.warn(
+    '[ar-debug]',
+    'startAssistedReview ok',
+    JSON.stringify(session.root),
+    'launchPath',
+    JSON.stringify(launchPath),
+  );
   assistedReviews.set(session.root, { session, stop: () => session.close() });
   return session;
 };
@@ -296,6 +318,16 @@ const startAssistedReview = async (launchOptions, launchPath) => {
 /** @param {string} repositoryPath @param {ReviewSource} [source] */
 const readRepositoryStateWithConfig = async (repositoryPath, source) => {
   const session = findAssistedReview(repositoryPath);
+  console.warn(
+    '[ar-debug]',
+    'readState',
+    JSON.stringify(repositoryPath),
+    JSON.stringify(source),
+    'session',
+    session ? JSON.stringify(session.root) : null,
+    'known',
+    JSON.stringify([...assistedReviews.keys()]),
+  );
   // The review's own comparison is re-snapshotted on every read, so a refresh shows the current
   // worktree. Any other explicit source (history, a commit) keeps its normal meaning.
   if (session && (!source || (source.type === 'range' && source.assistedReview))) {
@@ -730,6 +762,7 @@ const buildModelSubmenu = () => {
 // review there (forwarding its bridge socket) before the window opens, like a local launch.
 const remoteHelperWatcher = createRemoteHelperWatcher({
   onOpen: async (host, path) => {
+    console.warn('[ar-debug]', 'onOpen', host, path);
     await openLaunchWindow(
       formatRemoteRepositoryPath({ destination: host, path }),
       { repositoryPathProvided: true, walkthrough: false },
@@ -737,6 +770,7 @@ const remoteHelperWatcher = createRemoteHelperWatcher({
     );
   },
   onOpenReview: async (host, connectionFile) => {
+    console.warn('[ar-debug]', 'onOpenReview', host, connectionFile);
     await openLaunchWindow(
       formatRemoteRepositoryPath({ destination: host, path: '/' }),
       {
@@ -1371,6 +1405,7 @@ const createWindow = (
     windowIdentities.delete(webContentsId);
     windowRevealControllers.delete(webContentsId);
     windowInitialRepositoryStates.delete(webContentsId);
+    reloadingWindows.delete(webContentsId);
     windowTitleRepositoryStates.delete(webContentsId);
     walkthroughLaunchController.clear(webContentsId);
     walkthroughProgressGenerations.delete(webContentsId);
@@ -1537,7 +1572,12 @@ const focusOrCreateWindow = (
         );
 
   if (matchingWindow) {
-    if (launchOptions.planFile || launchOptions.walkthrough || launchOptions.walkthroughFile) {
+    if (
+      launchOptions.planFile ||
+      launchOptions.walkthrough ||
+      launchOptions.walkthroughFile ||
+      launchOptions.assistedReview
+    ) {
       walkthroughLaunchController.clear(matchingWebContentsId);
       windowRepositories.set(matchingWebContentsId, identity?.repositoryRoot || repositoryPath);
       windowLaunchOptions.set(matchingWebContentsId, launchOptions);
@@ -1555,7 +1595,7 @@ const focusOrCreateWindow = (
       if (identity) {
         windowIdentities.set(matchingWebContentsId, identity);
       }
-      matchingWindow.reload();
+      reloadForNewLaunch(matchingWindow);
     }
     focusWindow(matchingWindow);
     return matchingWindow;
@@ -1582,8 +1622,21 @@ const openInLastUsedWindow = async (repositoryPath, launchOptions) => {
     (await pendingCommentsClipboardController.requestPendingCommentsMarkdown(window)) ||
     window.isDestroyed()
   ) {
+    console.warn(
+      '[ar-debug]',
+      'openInLastUsedWindow -> focusOrCreateWindow',
+      JSON.stringify(repositoryPath),
+      JSON.stringify(identity),
+    );
     return focusOrCreateWindow(repositoryPath, launchOptions);
   }
+  console.warn(
+    '[ar-debug]',
+    'openInLastUsedWindow retarget',
+    window.webContents.id,
+    JSON.stringify(repositoryPath),
+    JSON.stringify(identity),
+  );
 
   const webContentsId = window.webContents.id;
   definitionSearchCoordinator.cancel(webContentsId);
@@ -1592,7 +1645,7 @@ const openInLastUsedWindow = async (repositoryPath, launchOptions) => {
   walkthroughProgressGenerations.delete(webContentsId);
   windowIdentities.delete(webContentsId);
   initializeWindowRepository(window, repositoryPath, launchOptions, identity);
-  window.reload();
+  reloadForNewLaunch(window);
   focusWindow(window);
   return window;
 };
@@ -1874,7 +1927,13 @@ ipcMain.handle('codiff:openReleasePage', () => {
   );
 });
 
+// Sent synchronously by the preload before the page runs: whether this page shows a new launch.
+ipcMain.on('codiff:startPage', (event) => {
+  event.returnValue = reloadingWindows.delete(event.sender.id);
+});
+
 ipcMain.handle('codiff:getRepositoryState', async (event, source) => {
+  const reloading = reloadingWindows.has(event.sender.id);
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
   const launchOptions = windowLaunchOptions.get(event.sender.id);
   const walkthroughState = walkthroughLaunchController.getInitialRepositoryState(
@@ -1883,7 +1942,7 @@ ipcMain.handle('codiff:getRepositoryState', async (event, source) => {
   );
   const initialState = walkthroughState
     ? Promise.resolve(walkthroughState)
-    : !source
+    : !source && !reloading
       ? windowInitialRepositoryStates.get(event.sender.id)
       : undefined;
   if (initialState) {
@@ -1892,6 +1951,23 @@ ipcMain.handle('codiff:getRepositoryState', async (event, source) => {
   const state = initialState
     ? await initialState
     : await readRepositoryStateWithConfig(repositoryPath, source || launchOptions?.source);
+  console.warn(
+    '[ar-debug]',
+    'getRepositoryState',
+    event.sender.id,
+    'requested',
+    JSON.stringify(source),
+    'reloading',
+    reloading,
+    'usedInitial',
+    Boolean(initialState),
+    'path',
+    JSON.stringify(repositoryPath),
+    '-> source',
+    JSON.stringify(state.source),
+    'files',
+    state.files.length,
+  );
   storeResolvedRepositoryState(event.sender.id, state);
   rememberLastRepositoryPath(state.root);
   void resetRepositoryWatcher(event.sender.id, state.root);

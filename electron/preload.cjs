@@ -11,6 +11,16 @@ try {
   // The bridge must still load when Chromium storage is unavailable.
 }
 
+// A window reloaded to show a new launch (`codiff -r` reusing the last window, a review of the
+// repository it shows) starts from that launch, not from the selection saved for a plain reload.
+try {
+  if (ipcRenderer.sendSync('codiff:startPage')) {
+    sessionStorage.removeItem('codiff.reloadSelection.v3');
+  }
+} catch {
+  // Without storage there is no saved selection to drop.
+}
+
 const launchOptions = ipcRenderer.invoke('codiff:getLaunchOptions');
 /** @type {Promise<import('../core/config/types.ts').CodiffConfig> | undefined} */
 let initialConfig = ipcRenderer.invoke('codiff:getConfig');

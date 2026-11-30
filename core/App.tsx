@@ -794,8 +794,12 @@ export default function App({
       // walkthrough mode, even without the `-w` flag. Treat it like `walkthrough`
       // so the file is actually loaded instead of being silently ignored.
       const walkthroughFilePath = nextLaunchOptions.walkthroughFile ?? null;
+      // An assisted review opens on the review agent's walkthrough.
       const shouldLoadNarrative =
-        (nextLaunchOptions.walkthrough || walkthroughFilePath != null) && filesPresent;
+        (nextLaunchOptions.walkthrough ||
+          walkthroughFilePath != null ||
+          orderedState.assistedReview != null) &&
+        filesPresent;
       const shouldStartInHistory =
         shouldStartInHistoryWhenEmpty(orderedState.source) && orderedState.files.length === 0;
 
@@ -1706,6 +1710,9 @@ export default function App({
   const activeAgentBackend = launchOptions.agentBackend ?? codiffConfig.settings.agentBackend;
   // `none` turns off every AI feature, so their entry points are hidden.
   const activeAgentId = activeAgentBackend === 'none' ? null : activeAgentBackend;
+  // An assisted review's walkthrough comes from the review agent through the bridge, not from
+  // Codiff's own agent, so it is available even with AI features turned off.
+  const walkthroughAvailable = activeAgentId != null || assistedReview.active;
   const reviewHandoffKeyRef = useRef('');
 
   // Keep the open comments where the `codiff` skill can pull them, so an agent
@@ -1776,7 +1783,7 @@ export default function App({
     reviewCommentsRef,
     stateRef,
     viewedRef,
-    walkthroughEnabled: activeAgentId != null,
+    walkthroughEnabled: walkthroughAvailable,
   });
 
   const updateSelectedPathFromScroll = useCallback(
@@ -2038,7 +2045,7 @@ export default function App({
     );
   };
   const reviewModes = [
-    ...(activeAgentId
+    ...(walkthroughAvailable
       ? [
           {
             icon: <Path aria-hidden size={14} weight="bold" />,

@@ -1,6 +1,7 @@
 import type { GitFileStatus, RepositoryState, ReviewSource } from '../types.ts';
 import { getSourceKey } from './source.ts';
 
+// electron/preload.cjs drops this key when a window is reloaded for a new launch: keep them in sync.
 const reloadSelectionStorageKey = 'codiff.reloadSelection.v3';
 
 type ReloadSelectionFile = {

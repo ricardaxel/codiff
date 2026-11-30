@@ -20,6 +20,31 @@ const isPrivate = (target, kind) => {
 };
 
 /**
+ * Why `file` failed `isPrivate`, so a rejected connection file says what to fix.
+ *
+ * @param {string} file
+ */
+const describeNotPrivate = (file) => {
+  let info;
+  try {
+    info = fs.lstatSync(file);
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    return code === 'ENOENT'
+      ? 'does not exist (has the review ended?)'
+      : `cannot be read (${code ?? String(error)})`;
+  }
+  if (!info.isFile()) {
+    return 'is not a regular file';
+  }
+  const uid = process.getuid?.();
+  if (info.uid !== uid) {
+    return `is owned by uid ${info.uid}, but Codiff runs as uid ${uid}`;
+  }
+  return `must be private (mode ${(info.mode & 0o777).toString(8).padStart(3, '0')}, expected 600)`;
+};
+
+/**
  * Reads and validates a `connection.json` the way the Neovim front end does.
  *
  * @param {string} file
@@ -27,7 +52,7 @@ const isPrivate = (target, kind) => {
  */
 const readConnection = (file) => {
   if (!isPrivate(file, 'file')) {
-    throw new Error('Connection file must be private and owned by you');
+    throw new Error(`Connection file ${file} ${describeNotPrivate(file)}`);
   }
   if (fs.lstatSync(file).size > MAX_CONNECTION_BYTES) {
     throw new Error('Connection file is too large');
